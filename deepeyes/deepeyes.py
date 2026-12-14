@@ -354,9 +354,9 @@ def _judge_accuracy(question_text: str, ground_truth: str, answer_text: str) -> 
 
     if response is None:
         return 0.0
-    if re.search(r"\bCORRECT\b", response, re.IGNORECASE):
+    if re.fullmatch("CORRECT", response, re.IGNORECASE):
         return 1.0
-    if re.search(r"\bINCORRECT\b", response, re.IGNORECASE):
+    if re.fullmatch("INCORRECT", response, re.IGNORECASE):
         return 0.0
 
     logger.warning(
