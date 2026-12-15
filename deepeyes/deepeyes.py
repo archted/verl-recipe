@@ -47,6 +47,13 @@ _THINK_INSTRUCTION_RE = re.compile(r"\s*<think>\s*\.\.\.\s*</think>\s*")
 class CustomRLHFDataset(RLHFDataset):
     """Build the DeepEyes prompt and per-sample ``image_zoom_in_tool`` kwargs."""
 
+    @property
+    def zoom_name(self):
+        for schema in self.tool_schemas or []:
+            if schema["function"]["name"] == "image_zoom_in_rel_tool":
+                return "image_zoom_in_rel_tool"
+        return TOOL_NAME
+
     def _deepeyes_messages(self, row_dict: dict[str, Any]) -> list[dict[str, Any]]:
         """Return the DeepEyes system and user messages."""
         prompt = row_dict[self.prompt_key]
@@ -59,6 +66,16 @@ class CustomRLHFDataset(RLHFDataset):
             extra_info = row_dict.get("extra_info") or {}
             raise ValueError(f"No user message found in prompt of row {extra_info.get('index')}")
 
+        if self.zoom_name != TOOL_NAME:
+            if isinstance(user_content, str):
+                user_content = user_content.replace(TOOL_NAME, self.zoom_name)
+            elif isinstance(user_content, list):
+                user_content = [
+                    {**part, "text": part["text"].replace(TOOL_NAME, self.zoom_name)}
+                    if isinstance(part, dict) and isinstance(part.get("text"), str)
+                    else part
+                    for part in user_content
+                ]
         return [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_content},
@@ -78,12 +95,14 @@ class CustomRLHFDataset(RLHFDataset):
         row_dict.pop(self.audio_key, None)
 
         extra_info = row_dict.get("extra_info") or {}
+        # The zoom tool overrides this via AgentLoop extra_fields only after a real crop.
+        extra_info["deepeyes_zoom_success"] = False
         row_dict["extra_info"] = extra_info
 
         tools_kwargs = {}
         if images:
             # ``ToolAgentLoop`` passes this image to ``ImageZoomInTool.create``.
-            tools_kwargs[TOOL_NAME] = {"create_kwargs": {"image": images[0]}}
+            tools_kwargs[self.zoom_name] = {"create_kwargs": {"image": images[0]}}
 
         row_dict["raw_prompt"] = messages
         row_dict["index"] = extra_info.get("index", 0)
@@ -148,6 +167,7 @@ def _collect_images(messages: list[dict[str, Any]]) -> list[Any]:
 _JUDGE_BASE_URL = ""
 _JUDGE_MODEL = ""
 _JUDGE_READY = False
+_JUDGE_FAILURES = 0
 _JUDGE_NEXT_PROBE = 0.0
 _JUDGE_TEMPLATE_KWARGS = True
 _JUDGE_PROBE_INTERVAL = 60.0
@@ -248,13 +268,12 @@ def compute_score(
         is_format_error = True
         answer_text = solution_str.strip()
 
-    # Accuracy: LLM judge, strict semantic equivalence with the ground truth.
-    acc_reward = _judge_accuracy(extra_info.get("question", ""), ground_truth, answer_text)
-
-    # Penalise excessively long answers (potential judge hacking).
+    # Do not send oversized, already disqualified answers to the judge.
     if len(answer_text) >= 1000:
         acc_reward = 0.0
         is_format_error = True
+    else:
+        acc_reward = _judge_accuracy(extra_info.get("question", ""), ground_truth, answer_text)
 
     # Tool usage: works for both the JSON (Qwen2.5-VL) and XML (Qwen3.5)
     # <tool_call> formats.
@@ -262,7 +281,13 @@ def compute_score(
         re.search(r"<tool_call>.*?</tool_call>", solution_str, re.DOTALL)
         or re.search(r"<tool_response>.*?</tool_response>", solution_str, re.DOTALL)
     )
-    tool_reward = 1.0 if has_tool_usage and acc_reward > 0.5 else 0.0
+    # Archived rollouts only have text. Live samples always carry a boolean.
+    success = extra_info.get("deepeyes_zoom_success")
+    if success is None:
+        success = bool(
+            re.search(r"<tool_response>\s*Zoomed in on the image to the region [^<]*</tool_response>", solution_str)
+        )
+    tool_reward = 1.0 if success and acc_reward > 0.5 else 0.0
     format_reward = -1.0 if is_format_error else 0.0
 
     final_score = 0.8 * acc_reward + 0.2 * format_reward + 1.2 * tool_reward
@@ -270,7 +295,8 @@ def compute_score(
         "score": final_score,
         "acc": acc_reward,
         "format": format_reward,
-        "tool_used": float(has_tool_usage),
+        "tool_used": float(success),
+        "tool_called": float(has_tool_usage or success),
         "format_error": float(is_format_error),
         "answer_length": len(answer_text),
     }
@@ -293,6 +319,7 @@ def _post_judge(base_url: str, payload: dict[str, Any]) -> requests.Response:
 
 
 def _judge_accuracy(question_text: str, ground_truth: str, answer_text: str) -> float:
+    global _JUDGE_FAILURES
     base_url, model_name = _get_judge()
     if not base_url or not model_name:
         return 0.0
@@ -336,6 +363,7 @@ def _judge_accuracy(question_text: str, ground_truth: str, answer_text: str) -> 
         ],
         "seed": random.randint(0, 1000000),
         "temperature": 0.1,
+        "max_tokens": 16,
         # vLLM / SGLang accept chat-template kwargs as a top-level field.
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -348,7 +376,12 @@ def _judge_accuracy(question_text: str, ground_truth: str, answer_text: str) -> 
             break
         except Exception as e:
             if attempt == 2:
-                logger.warning(f"Chat completion request failed: {e}")
+                _JUDGE_FAILURES += 1
+                detail = getattr(e, "response", None)
+                logger.warning(
+                    "Judge request failed (%s, HTTP %s, prompt_chars=%d, total=%d)",
+                    type(e).__name__, getattr(detail, "status_code", None), len(user_prompt), _JUDGE_FAILURES,
+                )
                 return 0.0
             time.sleep(1.0 + attempt)
 

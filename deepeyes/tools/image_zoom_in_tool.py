@@ -196,9 +196,13 @@ class ImageZoomInTool(BaseTool):
             logger.error(f"Error processing image zoom-in: {e}")
             return ToolResponse(text=f"Error processing image zoom-in: {e}"), -0.05, {"success": False}
 
-        response_text = f"Zoomed in on the image to the region {bbox_2d}."
+        agent_data = kwargs.get("agent_data")
+        if agent_data is not None:
+            agent_data.extra_fields["deepeyes_zoom_success"] = True
+        region = f"(relative: {bbox_2d})" if self.name == "image_zoom_in_rel_tool" else str(bbox_2d)
+        response_text = f"Zoomed in on the image to the region {region}."
         if label:
-            response_text = f"Zoomed in on the image to the region {bbox_2d} with label {label}."
+            response_text = f"Zoomed in on the image to the region {region} with label {label}."
 
         return ToolResponse(image=[cropped_image], text=response_text), 0.0, {"success": True}
 

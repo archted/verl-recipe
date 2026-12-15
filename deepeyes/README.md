@@ -1,4 +1,48 @@
 # DeepEyes: Incentivizing "Thinking with Images" via Reinforcement Learning
+
+## Release 02 · Qwen3.5-9B on 8 Ascend 910B devices
+
+Use the matching [verl release](https://github.com/archted/verl/tree/qwen35_release).
+Run from the verl root with this checkout at `recipe/`. The training launcher
+also detects a checkout nested at `recipe/verl-recipe/`. For that layout use
+`recipe/verl-recipe/deepeyes` as the script directory and expose the checkout
+as Python package `recipe` during standalone data preparation.
+
+```bash
+export MODEL_PATH="$HOME/models/Qwen3.5-9B"
+export DATASET_DIR="$HOME/data/deepeyes"
+export LLM_AS_A_JUDGE_BASE="http://localhost:8075/v1"  # replace with your judge endpoint
+export LLM_AS_A_JUDGE_MODEL="qwen3.5-27b-basemodel"
+D="$PWD/recipe/deepeyes"
+
+# Skip preparation if the two filtered parquet files already exist.
+python3 "$D/scripts/prepare_data.py" --output-dir "$DATASET_DIR"
+python3 "$D/scripts/prefilter_deepeyes.py" --model "$MODEL_PATH" --data-dir "$DATASET_DIR" \
+    --tool-config "$D/configs/image_zoom_in_910b.yaml" --workers 96
+SMOKE=1 bash "$D/run_deepeyes_grpo_910b.sh"
+bash "$D/run_deepeyes_grpo_910b.sh"
+```
+
+This profile reads `{train,val}.filtered_8192.parquet` and disables online
+filtering. Use the original files for exact sample selection. The optional
+`--vstar-only` flag changes the split. The archived full run resumed from
+`global_step_20`. Set `RESUME_FROM_PATH` to a compatible checkpoint directory
+to resume. Without it the launcher uses the trainer's default resume policy.
+
+The full profile uses batch/mini-batch 64, micro-batch 1, eight rollouts,
+TP 2, 0.55 rollout memory, prompt/response limits 8192/16384 and one epoch.
+It enables FSDP2 offload (override with `OFFLOAD=0`), actor compile flag,
+rollout correction bypass and low-variance KL loss at 0.001. It saves every
+5 steps and validates every 80. The smoke profile runs one step at batch 8.
+Set `VERL_ZERO_VAR_ABORT_STEPS=0` to disable the V1 guard (default here 5).
+
+The 910B schema uses `image_zoom_in_rel_tool`. Live crop success is recorded
+by the tool in AgentLoop metadata. A failed attempt earns no tool bonus.
+Archived text-only evaluation recognizes the success response inside a tool
+response block. Judge output is capped at 16 tokens and must match a complete
+verdict. Answers of at least 1000 characters skip the judge. The V1 guard,
+structured success signal and strict verdict check differ from the historical
+run. This is a reproduction profile, not a claim of identical checkpoints.
 ## Required `verl` version
 
 See [`REQUIRED_VERL.txt`](REQUIRED_VERL.txt) for the upstream repository, install mode (rolling `main`, pinned release tag, or pinned git commit), and copy-pastable `pip` / `git` instructions where they exist.
