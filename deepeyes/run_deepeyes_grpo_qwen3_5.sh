@@ -7,7 +7,7 @@
 set -xeuo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_ROOT=$(cd "${SCRIPT_DIR}/../.." && pwd)
+REPO_ROOT=${VERL_ROOT:-$(cd "${SCRIPT_DIR}/../.." && pwd)}
 TOOL_CONFIG_PATH=${TOOL_CONFIG_PATH:-"${SCRIPT_DIR}/configs/image_zoom_in_tool_config.yaml"}
 if [[ "${TOOL_CONFIG_PATH}" != /* ]]; then
     TOOL_CONFIG_PATH="${PWD}/${TOOL_CONFIG_PATH}"
@@ -100,7 +100,7 @@ for var in LLM_AS_A_JUDGE_BASE LLM_AS_A_JUDGE_MODEL; do
         JUDGE_ENV+=("+ray_kwargs.ray_init.runtime_env.env_vars.${var}=${!var}")
     fi
 done
-if ! "${PYTHON}" -c "import verl" >/dev/null 2>&1; then
+if ! "${PYTHON}" -c "import os, verl; os._exit(0)" >/dev/null 2>&1; then
     echo "Interpreter '${PYTHON}' cannot import verl. Activate the training environment or set PYTHON=<path>." >&2
     exit 1
 fi
