@@ -163,3 +163,56 @@ async def test_existing_pixel_config_keeps_pixel_semantics(tool):
     assert relative_response.image[0].size == (1000, 500)
     await absolute_tool.release(absolute_instance)
     await tool.release(relative_instance)
+
+
+@pytest.mark.asyncio
+async def test_910b_tool_records_success_on_the_trajectory():
+    from types import SimpleNamespace
+
+    zoom = initialize_tools_from_config(str(RECIPE / "configs/image_zoom_in_910b.yaml"))[0]
+    assert zoom.name == "image_zoom_in_rel_tool"
+    agent = SimpleNamespace(extra_fields={})
+    instance, _ = await zoom.create(image=Image.new("RGB", (400, 200)))
+    await zoom.execute(instance, {"bbox_2d": []}, agent_data=agent)
+    assert not agent.extra_fields
+    response, _, _ = await zoom.execute(instance, {"bbox_2d": [250, 250, 750, 750]}, agent_data=agent)
+    assert agent.extra_fields["deepeyes_zoom_success"]
+    assert response.image[0].size == (200, 100)
+    assert "(relative:" in response.text
+    await zoom.release(instance)
+
+
+@pytest.mark.parametrize("smoke", [False, True])
+def test_910b_launcher(tmp_path, smoke):
+    root = tmp_path / "checkout"
+    recipe = root / "recipe" / "verl-recipe" / "deepeyes"
+    shutil.copytree(RECIPE / "configs", recipe / "configs")
+    for script in RECIPE.glob("run_deepeyes*.sh"):
+        shutil.copy(script, recipe)
+    (root / "verl/trainer").mkdir(parents=True)
+    (root / "verl/trainer/main_ppo.py").touch()
+    for split in ("train", "val"):
+        (tmp_path / f"{split}.filtered_8192.parquet").touch()
+    launcher = tmp_path / "trainer"
+    launcher.write_text(
+        '#!/bin/bash\n'
+        'if [[ "$1" == -c ]]; then exit 0; fi\n'
+        'test -f "${PYTHONPATH%%:*}/recipe/deepeyes/configs/image_zoom_in_910b.yaml" || exit 23\n'
+        'printf "%s\\n" "$@" > "$CAPTURE"\nexit 17\n'
+    )
+    launcher.chmod(0o755)
+    capture = tmp_path / "args"
+    env = dict(
+        PATH=os.environ["PATH"], HOME=str(tmp_path), PYTHON=str(launcher), CAPTURE=str(capture),
+        MODEL_PATH=str(tmp_path), DATASET_DIR=str(tmp_path), SMOKE=str(int(smoke)),
+        LLM_AS_A_JUDGE_BASE="http://localhost:8080/v1",
+    )
+    result = subprocess.run(["bash", str(recipe / "run_deepeyes_grpo_910b.sh")], env=env, capture_output=True)
+    assert result.returncode == 17
+    args = dict(x.split("=", 1) for x in capture.read_text().splitlines() if "=" in x)
+    assert args["data.train_batch_size"] == ("8" if smoke else "64")
+    assert args["trainer.save_freq"] == ("1" if smoke else "5")
+    assert args["data.filter_overlong_prompts"] == "False"
+    assert args["actor_rollout_ref.actor.kl_loss_coef"] == "0.001"
+    assert args["data.tool_config_path"] == args["actor_rollout_ref.rollout.multi_turn.tool_config_path"]
+    assert ("trainer.total_training_steps" in args) == smoke
