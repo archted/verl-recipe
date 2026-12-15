@@ -21,21 +21,15 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
-from qwen_vl_utils import fetch_image
 from recipe.deepeyes.tools.image_zoom_in_tool_rel import ImageZoomInToolRelative
 
-import verl.tools.image_zoom_in_tool as core_zoom
-from verl.tools.utils.tool_registry import initialize_tools_from_config
+from verl.experimental.agent_loop.tools.tool_registry import initialize_tools_from_config
 
 RECIPE = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
-def tool(monkeypatch):
-    # Isolate Ray pool setup and external image loading; execute/crop/lifecycle
-    # still use the real core tool implementation and ToolResponse schema.
-    monkeypatch.setattr(core_zoom, "init_visual_execution_pool", lambda **kwargs: None)
-    monkeypatch.setattr(core_zoom, "fetch_image", lambda payload: payload["image"].convert("RGB"))
+def tool():
     tools = initialize_tools_from_config(str(RECIPE / "configs/image_zoom_in_rel_tool_config.yaml"))
     assert len(tools) == 1
     assert isinstance(tools[0], ImageZoomInToolRelative)
@@ -106,10 +100,7 @@ async def test_invalid_bbox_returns_error_without_image(tool, bbox):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["pil", "path"])
-async def test_crop_uses_dimensions_after_real_image_loading(tool, monkeypatch, tmp_path, source):
-    # Unlike the geometry tests, exercise the base tool's real image loader,
-    # including its resizing, with both supported local image representations.
-    monkeypatch.setattr(core_zoom, "fetch_image", fetch_image)
+async def test_crop_uses_source_dimensions(tool, tmp_path, source):
     image = Image.new("RGB", (513, 257), "black")
     image.paste("red", (128, 64, 385, 193))
     image_input = image
@@ -117,10 +108,8 @@ async def test_crop_uses_dimensions_after_real_image_loading(tool, monkeypatch, 
         image_path = tmp_path / "source.png"
         image.save(image_path)
         image_input = str(image_path)
-    loaded = fetch_image({"image": image_input})
-    assert loaded.size != image.size  # Ensure the regression exercises a resize.
-    width, height = loaded.size
-    expected = loaded.crop((width / 4, height / 4, width * 3 / 4, height * 3 / 4))
+    width, height = image.size
+    expected = image.crop((width / 4, height / 4, width * 3 / 4, height * 3 / 4))
 
     instance, _ = await tool.create(create_kwargs={"image": image_input})
     response, _, metrics = await tool.execute(instance, {"bbox_2d": [250, 250, 750, 750]})

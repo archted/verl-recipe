@@ -16,7 +16,7 @@
 
 import math
 
-from verl.tools.image_zoom_in_tool import ImageZoomInTool
+from .image_zoom_in_tool import ImageZoomInTool
 
 
 class ImageZoomInToolRelative(ImageZoomInTool):

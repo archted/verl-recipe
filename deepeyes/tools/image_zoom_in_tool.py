@@ -31,8 +31,8 @@ from uuid import uuid4
 import requests
 from PIL import Image
 
-from verl.tools.base_tool import BaseTool
-from verl.tools.schemas import OpenAIFunctionToolSchema, ToolResponse
+from verl.experimental.agent_loop.tools.base_tool import BaseTool
+from verl.experimental.agent_loop.tools.schemas import OpenAIFunctionToolSchema, ToolResponse
 
 logger = logging.getLogger(__name__)
 logger.setLevel(os.getenv("VERL_LOGGING_LEVEL", "WARN"))
